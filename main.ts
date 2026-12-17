@@ -212,9 +212,11 @@ for (const name of fs.readdirSync(inDir)) {
   }
   fs.closeSync(fd);
   buf[n] = 32; // end mark: every word ends before it
+  // About one slot per 8 bytes, so that even a text of mostly distinct words
+  // grows the table once at most (each growth compiles the scan again).
   let slots = 1 << 12;
-  const want = n >> 4;
-  while (slots < want && slots < 1 << 16) slots <<= 1;
+  const want = n >> 3;
+  while (slots < want && slots < 1 << 17) slots <<= 1;
   list = null;
   used = 0;
   alloc(slots);

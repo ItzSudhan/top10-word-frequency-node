@@ -1,54 +1,50 @@
 // Top-10 word frequency: read /input/<id>.in, write /output/<id>.out.
-// Words are runs of a-z; every other byte is whitespace. Counts live in a Map
-// keyed by the word itself, so no two different words can be merged.
+//
+// The counting runs in a small WebAssembly module (built by wasm/build.mjs,
+// which documents it): the file is read straight into the module's memory,
+// words are found 8 bytes at a time, and each word is counted in an
+// open-addressing table keyed by the word itself (a word of up to 7 letters
+// is its own 64-bit key; a longer one is checked byte by byte), so no two
+// different words are ever merged. The module also picks the best ten:
+// higher count first, equal counts in byte order. WebAssembly starts at full
+// speed, with none of the JIT warm-up a JavaScript loop pays on one pass.
 const fs = require('fs');
 
 const inDir = process.env.MAKEFUN_INPUT_DIR || '/input';
 const outDir = process.env.MAKEFUN_OUTPUT_DIR || '/output';
-
-function topTen(buf) {
-  const s = buf.latin1Slice(0, buf.length);
-  const n = buf.length;
-  const counts = new Map();
-  let i = 0;
-  while (i < n) {
-    while (i < n && buf[i] < 97) i++;
-    if (i >= n) break;
-    let j = i + 1;
-    while (j < n && buf[j] >= 97) j++;
-    const w = s.slice(i, j);
-    const c = counts.get(w);
-    counts.set(w, c === undefined ? 1 : c + 1);
-    i = j + 1;
-  }
-  // Keep the best ten as we go: higher count first, then the word in byte
-  // order (JS string comparison is by code unit, which is byte order for
-  // a-z, and a word that begins another sorts first). `floor` is the count
-  // a word needs to be considered once ten are held.
-  const topW = [];
-  const topC = [];
-  let floor = 0;
-  counts.forEach((c, w) => {
-    if (c < floor) return;
-    let p = topW.length;
-    if (p === 10) {
-      if (c === floor && w > topW[9]) return;
-      topW.pop();
-      topC.pop();
-      p = 9;
-    }
-    while (p > 0 && (topC[p - 1] < c || (topC[p - 1] === c && topW[p - 1] > w))) p--;
-    topW.splice(p, 0, w);
-    topC.splice(p, 0, c);
-    if (topW.length === 10) floor = topC[9];
-  });
-  let out = '';
-  for (let k = 0; k < topW.length; k++) out += topW[k] + ' ' + topC[k] + '\n';
-  return out;
-}
+const mod = new WebAssembly.Module(Buffer.from('AGFzbQEAAAABDwJgAn9/AX9gBH9/f38BfwIKAQFtA21lbQIAAQMDAgABBwcBA3J1bgABCsEJAmcGAX8BfwF/AX8BfwF/IAAoAgwiAiABKAIMIgNHBEAgAiADSw8LIAAoAghBAWshBCABKAIIQQFrIQUDQCAELQAAIgYgBS0AACIHRwRAIAYgB0kPCyAEQQFqIQQgBUEBaiEFDAALQQAL1ggcAX8BfwF/AX8BfwF/AX8BfwF/AX8BfwF/AX8BfwF/AX8BfwF/AX8BfwF/AX8BfwF+AX4BfgF+AX4gAkEBayEGIAJBAXYhCwJAA0AgBCAATw0BIAQpAABCn778+PHjx48ffEKAgYKEiJCgwIB/gyIcUARAIARBCGohBAwBCyAEIBx6p0EDdmoiBSEEIAUpAAAiG0Kfvvz48ePHjx98QoCBgoSIkKDAgH+DQoCBgoSIkKDAgH+FIhxQRQRAIBx6Ih+nQQN2IAVqIQQgG0IBIB9CB32GQgF9gyEdBSAbIR4gBUEIaiEXAkADQCAXKQAAIhtCn778+PHjx48ffEKAgYKEiJCgwIB/g0KAgYKEiJCgwIB/hSIcUARAIB5Clfip+pe33puef34gG4UhHiAXQQhqIRcMAQsgHHohHyAeQpX4qfqXt96bnn9+IBtCASAfQgd9hkIBfYOFIR4gFyAfp0EDdmohFwsLIBcgBWshCSAXIQQgHkKV+Kn6l7fem55/fkIgiEIghiAJrUIIhoQhHQsgASAdQpX4qfqXt96bnn9+QiCIpyAGcUEEdGohBwJAA0AgBygCCCIIRQRAIAcgHTcAACAHIAVBAWo2AgggB0EBNgIMIApBAWoiCiALSwRAIAEgAkEEdGohDSACQQF0IQ4gDkEBayEPIA0gDkEEdGohEiASPwBBEHRLBEAgEkH//wNqQRB2PwBrQABBf0YEQAALC0EAIQwCQANAIAwgAk8NASABIAxBBHRqIhAoAggEQCAQKQAAIRsgDSAbQpX4qfqXt96bnn9+QiCIpyAPcUEEdGohEQJAA0AgESgCCEUNASANIBEgDWtBEGogD0EEdHFqIREMAAsLIBEgGzcAACARIBApAAg3AAgLIAxBAWohDAwACwsgDSEBIA4hAiAPIQYgAkEBdiELCwwCCyAHKQAAIB1RBEAgHadB/wFxBEAgByAHKAIMQQFqNgIMDAMLIAhBAWshGUEAIRgCQANAIBhBCGogCUsEQCAZIBhqKQAAIAUgGGopAACFQgEgCSAYa0EDdK2GQgF9g1BFDQIgByAHKAIMQQFqNgIMDAULIBkgGGopAAAgBSAYaikAAFINASAYQQhqIRgMAAsLCyABIAcgAWtBEGogBkEEdHFqIQcMAAsLDAALC0EAIRNBASEVIAEgAkEEdGohFiABIRACQANAIBAgFk8NASAQKAIMIBVPBEAgE0EKRgR/IBAgA0GQAWoQAAVBAQsEQCATQQpGBEBBCSETCyATIRQCQANAIBRFDQEgECADIBRBAWtBBHRqEABFDQEgAyAUQQR0aiADIBRBAWtBBHRqKQAANwAAIAMgFEEEdGogAyAUQQFrQQR0aikACDcACCAUQQFrIRQMAAsLIAMgFEEEdGogECkAADcAACADIBRBBHRqIBApAAg3AAggE0EBaiETIBNBCkYEQCADKAKcASEVCwsLIBBBEGohEAwACwsgEws=', 'base64'));
 
 for (const name of fs.readdirSync(inDir)) {
   if (!name.endsWith('.in')) continue;
-  const buf = fs.readFileSync(inDir + '/' + name);
-  fs.writeFileSync(outDir + '/' + name.slice(0, -3) + '.out', topTen(buf));
+  const fd = fs.openSync(inDir + '/' + name, 'r');
+  const size = fs.fstatSync(fd).size;
+  // Table size from the file size; the module doubles it when it fills up.
+  let cap = 1 << 12;
+  const want = size >> 4;
+  while (cap < want && cap < 1 << 17) cap <<= 1;
+  // Memory: the text, a space after it, the best-ten area R, then the table.
+  const R = (size + 16) & ~15;
+  const T = R + 160;
+  const mem = new WebAssembly.Memory({ initial: ((T + cap * 16) >> 16) + 1 });
+  const run = new WebAssembly.Instance(mod, { m: { mem } }).exports.run;
+  const u8 = new Uint8Array(mem.buffer);
+  let n = 0;
+  while (n < size) {
+    const r = fs.readSync(fd, u8, n, size - n, null);
+    if (r <= 0) break;
+    n += r;
+  }
+  fs.closeSync(fd);
+  u8[n] = 32;
+  const k = run(n, T, cap, R);
+  const b = Buffer.from(mem.buffer); // after run: the memory may have grown
+  let out = '';
+  for (let j = 0; j < k; j++) {
+    const e = R + j * 16;
+    const s = b.readInt32LE(e + 8) - 1;
+    let w = s;
+    while (b[w] >= 97) w++;
+    out += b.latin1Slice(s, w) + ' ' + b.readInt32LE(e + 12) + '\n';
+  }
+  fs.writeFileSync(outDir + '/' + name.slice(0, -3) + '.out', out);
 }

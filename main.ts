@@ -48,3 +48,6 @@ for (const name of fs.readdirSync(inDir)) {
   }
   fs.writeFileSync(outDir + '/' + name.slice(0, -3) + '.out', out);
 }
+// Every answer is written (synchronously); end now rather than tearing down
+// the event loop and the WebAssembly memory the slow way.
+process.exit(0);
